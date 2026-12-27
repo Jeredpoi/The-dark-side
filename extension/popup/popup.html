@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<title>The Dark Side</title>
+<link rel="stylesheet" href="popup.css">
+<header>
+  <img src="../icons/icon.svg" alt="" width="24" height="24">
+  <h1>The Dark Side</h1>
+  <label class="sw"><input type="checkbox" id="on" aria-label="Расширение включено"><i></i></label>
+</header>
+<section id="siteBox">
+  <p id="host"></p>
+  <div class="seg" role="radiogroup" aria-labelledby="host">
+    <label><input type="radio" name="site" value="auto"><span>Авто</span></label>
+    <label><input type="radio" name="site" value="on"><span>Темнить</span></label>
+    <label><input type="radio" name="site" value="off"><span>Не трогать</span></label>
+  </div>
+  <p id="status" role="status"></p>
+</section>
+<section>
+  <label class="row"><span>Пастель как есть<small>Бледные заливки ячеек не темнить</small></span><span class="sw"><input type="checkbox" id="exact"><i></i></span></label>
+  <label class="row" id="canvasRow"><span>Перекрашивать canvas<small>Только этот сайт, если графики не видно</small></span><span class="sw"><input type="checkbox" id="canvas"><i></i></span></label>
+  <label class="row" id="nativeRow" hidden><span>Родная тёмная тема сайтов<small>Где она есть, включать её вместо нашей</small></span><span class="sw"><input type="checkbox" id="native"><i></i></span></label>
+</section>
+<script src="popup.js"></script>
+</html>
