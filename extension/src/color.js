@@ -231,6 +231,13 @@
     const r = col && col.a !== 0 && shift(col, role);
     return r && r.rgb ? format(r.rgb, col.alpha) : text;
   }
+  /** Приглушить яркий цвет для больших площадей: оттенок тот же, света меньше. */
+  function dim(text) {
+    const col = parseColor(text);
+    if (!col) return text;
+    const [L, C, h] = rgbToLch(col.rgb);
+    return L <= 0.72 ? text : format(lchToRgb([0.42, C * 0.8, h]), col.alpha);
+  }
   function mapTriple(t, role) {
     const r = shift({ rgb: t.rgb, a: 1 }, role);
     if (!r.rgb) return null;
@@ -339,7 +346,7 @@
   }
 
   const api = {
-    PREFIX, isVivid, parseColor, parseTriple, mapColor, mapTriple, mapValue, splitTop, shift, rgbToLch,
+    PREFIX, isVivid, parseColor, parseTriple, mapColor, dim, mapTriple, mapValue, splitTop, shift, rgbToLch,
     resolved, setLookup(f) { lookup = f; },
     setNameResolver(f) { resolveName = f; nameCache.clear(); },
   };

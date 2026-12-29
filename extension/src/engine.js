@@ -34,6 +34,8 @@
   const screen = () => new Sheet({ media: 'screen' });
   const base = screen(), attrs = screen(), inline = screen(), fixes = screen(), still = new Sheet();
   still.replaceSync('*,*::before,*::after{transition:none!important}');
+  const FIX_STILL = '[data-tds-still]{transition:none!important}';
+  fixes.replaceSync(FIX_STILL);
   const ours = new WeakSet([base, attrs, inline, fixes, still]);
   const BG = T.mapColor('#ffffff', 'b');
 
@@ -326,26 +328,58 @@
     if (deep && queue.size < 8000) for (const e of el.querySelectorAll('*')) queue.add(e);
     if (!reviewing && queue.size) { reviewing = true; later(() => idle(work, { timeout: 300 }), 400); } // ждём конца transition
   }
+  // Итог оценки для попапа
+  function report() {
+    if (!TOP) return;
+    const n = { glare: 0, text: 0, big: 0 };
+    if (active) for (const e of document.querySelectorAll('[data-tds-fix]')) {
+      const v = e.getAttribute('data-tds-fix');
+      if (/\b[bgmr]\d/.test(v)) n.glare++;
+      if (/\bt\d/.test(v)) n.text++;
+      if (/\bd\d/.test(v)) n.big++;
+    }
+    send({ type: 'state', active, siteDark, ...n });
+  }
+  // Наведение и меню меняют цвета без смены классов — переоцениваем то, что под курсором.
+  let hovered = null;
+  for (const type of ['pointerover', 'pointerout']) {
+    document.addEventListener(type, (e) => {
+      const el = e.composedPath()[0];
+      if (!active || el?.nodeType !== 1 || (el === hovered && type === 'pointerover')) return;
+      hovered = type === 'pointerover' ? el : null;
+      for (let n = el, i = 0; n && i < 4; n = n.parentElement, i++) review(n);
+    }, { capture: true, passive: true });
+  }
   function fix(el, kind, css) {
     const key = kind + css;
     if (!fixIds.has(key)) {
-      const id = 'f' + fixIds.size;
+      const id = kind + fixIds.size;
       fixIds.set(key, id);
       fixes.insertRule(`[data-tds-fix~="${id}"]{${css}}`, fixes.cssRules.length);
     }
+    el.setAttribute('data-tds-still', ''); // мерить дальше уже по итоговому цвету
     const id = fixIds.get(key), now = el.getAttribute('data-tds-fix');
     el.setAttribute('data-tds-fix', now ? `${now} ${id}` : id);
   }
   const lum = ([r, g, b]) => { const f = (v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4); return 0.2126 * f(r) + 0.7152 * f(g) + 0.0722 * f(b); };
   const contrast = (a, b) => { const x = lum(a), y = lum(b); return (Math.max(x, y) + 0.05) / (Math.min(x, y) + 0.05); };
-  const behind = (el) => { // непрозрачный цвет под элементом; null — картинка или неизвестно
+  const RGB = /rgba?\([^)]*\)/g;
+  const behind = (el) => { // цвет под элементом; у градиента — средний; null — картинка
     for (; el; el = el.parentElement || el.getRootNode()?.host) {
-      const cs = getComputedStyle(el), col = T.parseColor(cs.backgroundColor);
-      if (cs.backgroundImage !== 'none') return null;
+      const cs = getComputedStyle(el), col = T.parseColor(cs.backgroundColor), img = cs.backgroundImage;
+      if (/url\(/.test(img)) return null;
+      if (img !== 'none') {
+        const st = (img.match(RGB) || []).map((c) => T.parseColor(c));
+        if (!st.length || st.some((c) => !c || c.a < 0.9)) return null;
+        return [0, 1, 2].map((i) => st.reduce((n, c) => n + c.rgb[i], 0) / st.length);
+      }
       if (col && col.a > 0.9) return col.rgb;
     }
     return TOP ? T.parseColor(BG).rgb : null;
   };
+  // Сколько экрана занимает блок (0…1): маленькая яркая кнопка не слепит, баннер — слепит.
+  const share = (el) => (Math.min(el.offsetWidth, innerWidth) * Math.min(el.offsetHeight, innerHeight)) / (innerWidth * innerHeight || 1);
+  const BIG = 0.2;
   const hasText = (el) => { for (let n = el.firstChild; n; n = n.nextSibling) if (n.nodeType === 3 && n.data.trim()) return true; return false; };
   // Заготовки-«скелетоны» из светлых svg-прямоугольников
   function inspectRect(el) {
@@ -368,35 +402,44 @@
         if (L < 0.45 && C < 0.08 && cs.colorScheme !== 'light') fix(el, 'm', `background-color:${T.mapColor(cs.backgroundColor, 't')}!important`);
       } else if (L > 0.72 && !T.isVivid(L, C) && el.offsetWidth >= 40 && el.offsetHeight >= 14) {
         fix(el, 'b', `background-color:${T.mapColor(cs.backgroundColor, 'b')}!important;color-scheme:dark!important`);
+      } else if (L > 0.72 && share(el) >= BIG) {
+        fix(el, 'd', `background-color:${T.dim(cs.backgroundColor)}!important;color-scheme:dark!important;color:var(${PREFIX}fg)!important`);
       }
     }
     const grad = cs.backgroundImage;
     if (/url\(/.test(grad) && el.offsetWidth >= 150 && el.offsetHeight >= 100) plates.add(el);
     if (/gradient\(/.test(grad) && !/url\(/.test(grad) && !/text/.test(cs.backgroundClip) && el.offsetWidth >= 40 && el.offsetHeight >= 10) {
-      const stops = (grad.match(/rgba?\([^)]*\)/g) || []).map((c) => T.parseColor(c)).filter((c) => c && c.a > 0.5).map((c) => T.rgbToLch(c.rgb));
+      const stops = (grad.match(RGB) || []).map((c) => T.parseColor(c)).filter((c) => c && c.a > 0.5).map((c) => T.rgbToLch(c.rgb));
       if (stops.some(([L, C]) => L > 0.72 && !T.isVivid(L, C))) fix(el, 'g', `background-image:${T.mapValue(grad, 'b')}!important;color-scheme:dark!important`);
+      else if (stops.length && stops.every(([L]) => L > 0.72) && share(el) >= BIG) fix(el, 'd', `background-image:${grad.replace(RGB, (c) => T.dim(c))}!important;color-scheme:dark!important;color:var(${PREFIX}fg)!important`);
     }
     if (!hasText(el) || el.closest('[data-tds~="orig"]')) return;
     const now = getComputedStyle(el), col = T.parseColor(now.color), under = col && col.a > 0.5 && behind(el);
     if (!under) return;
     const k = contrast(col.rgb, under);
-    if (k > 2.2) return;
-    if (lum(under) < 0.18) {
-      const to = T.mapColor(now.color, 't');
-      if (to !== now.color) fix(el, 't', `color:${to}!important`);
-    } else if (now.colorScheme !== 'light') mark(el, 'orig');
+    // В исходной зоне и фон, и текст — выбор автора сайта, вмешиваемся только в крайнем случае.
+    if (k > (now.colorScheme === 'light' ? 1.4 : 2.6)) return;
+    // Из вариантов берём первый читаемый, начиная с самого близкого к исходному.
+    const score = (c) => contrast(T.parseColor(c).rgb, under);
+    const tries = [T.mapColor(now.color, 't'), lum(under) < 0.18 ? '#e8e8e8' : '#1f1f1f'];
+    const to = tries.find((c) => score(c) >= 4) || tries.sort((a, b) => score(b) - score(a))[0];
+    if (score(to) > k + 0.5) fix(el, 't', `color:${to}!important`);
   }
   function work(deadline) {
     const until = performance.now() + Math.max(8, Math.min(12, deadline.timeRemaining()));
     for (const el of queue) {
       queue.delete(el);
       if (active && el.isConnected) {
-        if (el.hasAttribute('data-tds-fix')) el.removeAttribute('data-tds-fix');
+        // Старую правку снимаем без transition, иначе замерим цвет на полпути.
+        const had = el.hasAttribute('data-tds-fix');
+        if (had) { el.setAttribute('data-tds-still', ''); el.removeAttribute('data-tds-fix'); }
         try { inspect(el); } catch { /* пропускаем */ }
+        if (el.hasAttribute('data-tds-still')) { void getComputedStyle(el).color; el.removeAttribute('data-tds-still'); }
       }
       if (performance.now() > until) break;
     }
     const done = !queue.size || !active;
+    if (done) report();
     if (!done) idle(work, { timeout: 150 });
     else reviewing = false;
     if (active && (done || performance.now() - lastOverlay > 700)) {
@@ -405,11 +448,11 @@
     }
   }
   // Подпись поверх фотографии: возвращаем ей исходный цвет, фото ведь не потемнело.
-  const overlaid = new WeakSet();
+  const overlaid = new WeakMap(); // сколько раз смотрели: подписи могут догрузиться позже
   function overlay(img) {
-    if (overlaid.has(img) || (img.localName === 'img' && !img.complete) || img.offsetWidth < 150 || img.offsetHeight < 100) return;
+    if (overlaid.get(img) >= 6 || (img.localName === 'img' && !img.complete) || img.offsetWidth < 150 || img.offsetHeight < 100) return;
     if (getComputedStyle(img).opacity < 0.5) return;
-    overlaid.add(img);
+    overlaid.set(img, (overlaid.get(img) || 0) + 1);
     const box = img.getBoundingClientRect();
     let card = img.parentElement;
     for (let i = 0; i < 5 && card?.parentElement && card !== document.body; i++) {
@@ -561,7 +604,7 @@
         for (const r of roots) for (const e of r.querySelectorAll('[data-tds],[data-tds-fix]')) { e.removeAttribute('data-tds'); e.removeAttribute('data-tds-fix'); }
       }
     }
-    if (TOP) send({ type: 'state', active, siteDark });
+    report();
   }
 
   document.addEventListener(RECV, (e) => {
@@ -572,6 +615,8 @@
     if (msg.type === 'cfg') {
       const first = !cfg;
       cfg = msg.cfg;
+      // В прошлый раз сайт оказался тёмным — не мигаем, probe() потом перепроверит.
+      if (first && cfg.dark && !document.body) siteDark = true;
       if (first && document.readyState === 'loading') update(); else probe();
     }
   });

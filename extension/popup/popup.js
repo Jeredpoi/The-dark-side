@@ -9,7 +9,7 @@ const load = () => api.storage.local.get(DEFAULTS);
 async function status() {
   const st = tab && (await api.tabs.sendMessage(tab.id, { type: 'getState' }, { frameId: 0 }).catch(() => null));
   $('status').textContent = !st ? 'Обнови вкладку, чтобы расширение подключилось'
-    : st.active ? 'Тёмная тема работает'
+    : st.active ? ['Тёмная тема работает', st.glare && `засветов убрано: ${st.glare}`, st.big && `больших ярких блоков приглушено: ${st.big}`, st.text && `текста исправлено: ${st.text}`].filter(Boolean).join(', ')
     : st.siteDark ? 'У сайта своя тёмная тема, не вмешиваемся' : 'Сайт в оригинальном виде';
 }
 async function render() {
