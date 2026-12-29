@@ -40,3 +40,8 @@ test('тройки каналов в переменных', () => {
   assert.match(T.mapTriple(T.parseTriple('255, 255, 255'), 'b'), /^\d+, \d+, \d+$/);
   assert.equal(T.parseTriple('1px 2px 3px'), null);
 });
+test('запасная зона, альфа в переменной, слепящая пастель', () => {
+  assert.match(T.mapTriple(T.parseTriple('0, 0%, 92%, 1'), 'b'), /, 1$/);
+  assert.ok(L(T.mapColor('#ffe5a0', 'b'))[0] < 0.45);
+  assert.equal(T.mapColor('#00ffff', 'b'), '#00ffff');
+});

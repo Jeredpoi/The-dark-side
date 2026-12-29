@@ -24,6 +24,8 @@
   const FN = /(rgba?|hsla?|hwb|oklch|oklab|lab|lch|color|color-mix)\($/i;
 
   const varValues = new Map();
+  let missing = null;
+  T.setLookup((name) => { if (!varValues.has(name)) missing?.add(name); return varValues.get(name); });
   function kindOf(name, ctx, depth = 0) {
     const v = varValues.get(name);
     if (v === undefined) { ctx?.missing.add(name); return undefined; }
@@ -37,7 +39,10 @@
   const zoneOf = (info) => {
     const z = info.zones.filter((x) => x !== 'inherit');
     if (z.length) return z.includes('dark') ? 'dark' : 'light';
-    if (info.vars.length) return `var(${PREFIX}z${info.vars[0]})`;
+    if (info.vars.length) {
+      const name = info.vars[0], spare = info.spare?.[name]?.zones && zoneOf(info.spare[name]);
+      return `var(${PREFIX}z${name}${spare && spare !== 'inherit' ? `, ${spare}` : ''})`;
+    }
     return info.zones.length ? 'inherit' : null;
   };
 
@@ -48,7 +53,8 @@
     const all = (f) => ['b', 't', 'l', 's'].map((r) => `${PREFIX}${r}${name}:${f(r)}`).join(';') + ';';
     if (WIDE.test(v)) return all(() => v) + `${PREFIX}z${name}:${v};`;
     if (/^transparent$/i.test(v)) return all(() => v) + `${PREFIX}z${name}:initial;`;
-    const tri = parseTriple(v);
+    missing = ctx.missing;
+    const tri = parseTriple(v) || (/^var\(.*[,\s]\s*(var|calc)\(/s.test(v) && parseTriple(T.resolved(v)));
     if (tri) return all((r) => mapTriple(tri, r) ?? v) + `${PREFIX}z${name}:${shift({ rgb: tri.rgb, a: 1 }, 'b').zone};`;
     const info = {};
     const b = mapValue(v, 'b', info, ctx.base);
@@ -78,11 +84,16 @@
 
   /** Тело правила → CSS с перекрашенными декларациями (или ''). */
   function convertStyle(style, ctx, selector = '') {
+    missing = ctx.missing;
     let out = '', holes = false;
     const add = (p, v, imp) => { out += `${p}:${v}${imp ? ' !important' : ''};`; };
     const get = (p) => style.getPropertyValue(p), prio = (p) => style.getPropertyPriority(p);
     const clipText = /text/.test(get('-webkit-background-clip') || get('background-clip') || '');
     let zc = null, zi = null, zimp = '';
+    // Иконка-маска: background-color здесь — цвет самой иконки.
+    const mask = [get('mask-image'), get('-webkit-mask-image')].some((m) => /url\(|var\(/.test(m)); // градиент-маска — это растушёвка, не иконка
+    if (mask && ctx.docs && /docs-icon-img/.test(selector)) out += 'filter:none;';
+    if (/multiply|darken|color-burn/.test(get('mix-blend-mode'))) add('mix-blend-mode', 'normal', prio('mix-blend-mode'));
     // Полоски «бургера», разделители и бегунки переключателей — это рисунок, а не фон.
     const px = (p) => { const m = /^([\d.]+)(px|rem|em)$/.exec(get(p)); return m ? m[1] * (m[2] === 'px' ? 1 : 16) : Infinity; };
     const thin = Math.min(px('height'), px('width')) <= 4 && Math.min(px('height'), px('width')) > 0;
@@ -95,6 +106,7 @@
         if (p === 'background-color' && !/^revert/i.test(v)) { zc = 'inherit'; zimp ||= imp; }
         return;
       }
+      if (p === 'background-color' && mask) { add(p, mapValue(v, 't', info, ctx.base), imp); return; }
       if (p === 'background-color' && thin) { add(p, mapValue(v, 'l', info, ctx.base), imp); return; }
       if (p === 'background-color' && knob && T.parseColor(v) && T.rgbToLch(T.parseColor(v).rgb)[0] > 0.97) { add(p, v, imp); return; }
       add(p, mapValue(v, clipText ? 't' : 'b', info, ctx.base), imp);
