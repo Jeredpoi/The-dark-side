@@ -2,7 +2,7 @@
 // Подменяем цвет только на момент вызова рисования: сайт читает обратно свои значения.
 (() => {
   const T = globalThis.__tds;
-  let active = false, installed = false;
+  let active = false, installed = false, pastel = false;
   const rects = new WeakMap(); // canvas → [{x0,y0,x1,y1,keep}] — где лежат сохранённые цвета
 
   const memo = new Map();
@@ -11,7 +11,10 @@
     let r = memo.get(key);
     if (!r) {
       const col = T.parseColor(color);
-      r = { css: col ? T.mapColor(color, role) : color, zone: col ? T.shift(col, 'b').zone : 'inherit', a: col ? col.a : 1 };
+      const [L, C] = col ? T.rgbToLch(col.rgb) : [0, 0];
+      // «Пастель как есть» — только заливки ячеек, без голубой подсветки заголовков.
+      if (pastel && role === 'b' && L > 0.5 && C > 0.02 && !/^#(d3e3fd|c2e7ff)$/i.test(color)) r = { css: color, zone: 'light' };
+      else r = { css: col ? T.mapColor(color, role) : color, zone: col ? T.shift(col, 'b').zone : 'inherit' };
       if (memo.size > 2000) memo.clear();
       memo.set(key, r);
     }
@@ -77,15 +80,40 @@
       const text = (prop) => (f, ctx, args) => (kept(ctx, args[1], args[2]) ? Reflect.apply(f, ctx, args) : paint(prop, 't', f, ctx, args));
       wrap('fillText', text('fillStyle'));
       wrap('strokeText', text('strokeStyle'));
-      wrap('beginPath', (f, ctx, args) => { paths.set(ctx, { rects: [], other: false }); return Reflect.apply(f, ctx, args); });
-      wrap('rect', (f, ctx, args) => { paths.get(ctx)?.rects.push(args); return Reflect.apply(f, ctx, args); });
-      for (const n of ['moveTo', 'arc', 'ellipse', 'roundRect']) {
-        wrap(n, (f, ctx, args) => { const p = paths.get(ctx); if (p) p.other = true; return Reflect.apply(f, ctx, args); });
+      // Габариты пути: плашка со скруглениями — это фон, мелкая стрелка — иконка.
+      wrap('beginPath', (f, ctx, args) => { paths.set(ctx, null); return Reflect.apply(f, ctx, args); });
+      const track = (n, pts) => (f, self, args) => {
+        if (active) {
+          let b = paths.get(self);
+          if (!b) paths.set(self, b = { x0: Infinity, y0: Infinity, x1: -Infinity, y1: -Infinity });
+          const p = pts(args);
+          for (let i = 0; i < p.length; i += 2) {
+            if (p[i] < b.x0) b.x0 = p[i]; if (p[i] > b.x1) b.x1 = p[i];
+            if (p[i + 1] < b.y0) b.y0 = p[i + 1]; if (p[i + 1] > b.y1) b.y1 = p[i + 1];
+          }
+        }
+        return Reflect.apply(f, self, args);
+      };
+      const quad = ([x, y, w, h]) => [x, y, x + w, y + h];
+      const METHODS = {
+        rect: quad, roundRect: quad, moveTo: (a) => a.slice(0, 2), lineTo: (a) => a.slice(0, 2),
+        arc: ([x, y, r]) => [x - r, y - r, x + r, y + r], ellipse: ([x, y, a, b]) => [x - a, y - b, x + a, y + b],
+        arcTo: (a) => a.slice(0, 4), bezierCurveTo: (a) => a.slice(4, 6), quadraticCurveTo: (a) => a.slice(2, 4),
+      };
+      for (const n in METHODS) {
+        wrap(n, track(n, METHODS[n]));
+        const PP = globalThis.Path2D?.prototype;
+        if (PP?.[n] && !PP[n].tds) {
+          const h = track(n, METHODS[n]);
+          PP[n] = new Proxy(PP[n], { apply: h, get: (t, k) => (k === 'tds' ? true : Reflect.get(t, k)) });
+        }
       }
       wrap('fill', (f, ctx, args) => {
-        const p = paths.get(ctx);
-        if (!(args[0] instanceof Path2D) && p && !p.other && p.rects.length === 1) return fillBox(f, ctx, args, p.rects[0]);
-        return paint('fillStyle', p && !p.other && p.rects.length ? 'b' : 't', f, ctx, args);
+        const p = paths.get(args[0] instanceof Path2D ? args[0] : ctx);
+        if (!p) return paint('fillStyle', 't', f, ctx, args);
+        const w = p.x1 - p.x0, h = p.y1 - p.y0;
+        if (w >= 24 && h >= 10) return fillBox(f, ctx, args, [p.x0, p.y0, w, h]);
+        return kept(ctx, p.x0 + w / 2, p.y0 + h / 2) ? Reflect.apply(f, ctx, args) : paint('fillStyle', 't', f, ctx, args);
       });
       wrap('clearRect', (f, ctx, args) => {
         const list = rects.get(ctx.canvas);
@@ -95,5 +123,5 @@
       wrap('drawImage', (f, ctx, args) => { if (args[0] === ctx.canvas) rects.delete(ctx.canvas); return Reflect.apply(f, ctx, args); });
     }
   }
-  T.canvas = { set(on) { if (on) install(); active = on; memo.clear(); } };
+  T.canvas = { set(on, keepPastel) { if (on) install(); active = on; pastel = !!keepPastel; memo.clear(); } };
 })();

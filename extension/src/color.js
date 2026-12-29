@@ -2,7 +2,8 @@
 // насыщенные цвета возвращаем без изменений (той же строкой).
 (() => {
   const PREFIX = '--tds-';
-  const opts = { keepChroma: 0.08 };
+  // Что считать «настоящим» цветом. Очень светлые слепят, к ним строже.
+  const isVivid = (L, C) => C >= (L > 0.88 ? 0.11 : 0.08);
   const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
   const toLin = (c) => (c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4);
   const toGam = (c) => (c <= 0.0031308 ? c * 12.92 : 1.055 * c ** (1 / 2.4) - 0.055);
@@ -64,7 +65,7 @@
   const ROLES = {
     // Фон: белое → почти чёрное, пастель → тёмный вариант того же оттенка.
     b(L, C, a) {
-      if (C >= opts.keepChroma) return null;
+      if (isVivid(L, C)) return null;
       if (L <= 0.5) {
         if (a < 0.3) return C < 0.04 ? [0.95, C] : null; // ховеры rgba(0,0,0,.05)
         // Почти чёрная кнопка слилась бы с нашим фоном — чуть приподнимаем.
@@ -84,13 +85,13 @@
     },
     // Рамки
     l(L, C, a) {
-      if (C >= opts.keepChroma) return L < 0.5 ? [0.5, C] : null;
-      if (L <= 0.5) return [a < 0.5 ? 0.95 : 0.75 - L * 0.5, C];
+      if (isVivid(L, C)) return L < 0.5 ? [0.5, C] : null;
+      if (L <= 0.5) return [a < 0.5 ? 0.95 : 0.6 - L * 0.2, C];
       return a < 0.5 ? null : [0.3 + (1 - L) * 0.4, C];
     },
     // Тени: тёмные не трогаем, белые/серые «рамки тенью» гасим.
     s(L, C) {
-      return C >= opts.keepChroma || L <= 0.6 ? null : [0.3 + (1 - L) * 0.4, C];
+      return isVivid(L, C) || L <= 0.6 ? null : [0.3 + (1 - L) * 0.4, C];
     },
   };
 
@@ -157,12 +158,12 @@
   }
   // «0 0% 100%» или «255, 255, 255» в переменных (shadcn, bootstrap)
   function parseTriple(text) {
-    const m = /^\s*([\d.]+(?:deg)?)(\s*,\s*|\s+)([\d.]+%?)(\s*,\s*|\s+)([\d.]+%?(?:deg)?)\s*$/.exec(text);
+    const m = /^\s*([\d.]+(?:deg)?)(\s*,\s*|\s+)([\d.]+%?)(\s*,\s*|\s+)([\d.]+%?(?:deg)?)(\s*[,/]\s*[\d.]+%?)?\s*$/.exec(text);
     if (!m) return null;
-    const p = [m[1], m[3], m[5]], sep = m[2].includes(',') ? ', ' : ' ';
-    if (p[1].endsWith('%') && p[2].endsWith('%')) return { fn: 'hsl', sep, rgb: channels('hsl', p) };
-    if (p.every((x) => /^\d{1,3}$/.test(x) && +x <= 255)) return { fn: 'rgb', sep, rgb: channels('rgb', p) };
-    if (/^[01]?\.\d+$/.test(p[0]) && +p[1] <= 0.5) return { fn: 'oklch', sep, rgb: channels('oklch', p) };
+    const p = [m[1], m[3], m[5]], sep = m[2].includes(',') ? ', ' : ' ', tail = m[6] || '';
+    if (p[1].endsWith('%') && p[2].endsWith('%')) return { fn: 'hsl', sep, tail, rgb: channels('hsl', p) };
+    if (p.every((x) => /^\d{1,3}$/.test(x) && +x <= 255)) return { fn: 'rgb', sep, tail, rgb: channels('rgb', p) };
+    if (/^[01]?\.\d+$/.test(p[0]) && +p[1] <= 0.5) return { fn: 'oklch', sep, tail, rgb: channels('oklch', p) };
     return null;
   }
 
@@ -182,6 +183,27 @@
     if (cur || sep !== ' ') out.push(cur);
     return out;
   }
+
+  // Подставляет известные значения переменных: цвет могут собирать из --h, --s, --l.
+  let lookup = () => undefined;
+  function flatten(s, depth = 0) {
+    if (depth > 6 || !s.includes('var(')) return s;
+    let ok = true;
+    const out = s.replace(/var\(\s*(--[^,()\s]+)\s*(?:,\s*([^()]*))?\)/g, (all, name, fb) => {
+      const v = lookup(name) ?? fb;
+      if (v === undefined) ok = false;
+      return v ?? all;
+    });
+    return ok ? flatten(out, depth + 1) : s;
+  }
+  const calc = (s) => {
+    for (let i = 0; i < 4 && /calc\(/.test(s); i++) {
+      s = s.replace(/calc\(\s*(-?[\d.]+)(%?)\s*([-+*/])\s*(-?[\d.]+)(%?)\s*\)/g, (_, a, u, op, b, w) =>
+        +(op === '+' ? +a + +b : op === '-' ? a - b : op === '*' ? a * b : a / b).toFixed(3) + (u || w));
+    }
+    return s;
+  };
+  const resolved = (s) => calc(flatten(s));
 
   // ---- перекраска ----
   const cache = new Map();
@@ -209,14 +231,21 @@
     const r = col && col.a !== 0 && shift(col, role);
     return r && r.rgb ? format(r.rgb, col.alpha) : text;
   }
+  /** Приглушить яркий цвет для больших площадей: оттенок тот же, света меньше. */
+  function dim(text) {
+    const col = parseColor(text);
+    if (!col) return text;
+    const [L, C, h] = rgbToLch(col.rgb);
+    return L <= 0.72 ? text : format(lchToRgb([0.42, C * 0.8, h]), col.alpha);
+  }
   function mapTriple(t, role) {
     const r = shift({ rgb: t.rgb, a: 1 }, role);
     if (!r.rgb) return null;
     const f = (x, n = 1) => +x.toFixed(n);
-    if (t.fn === 'rgb') return r.rgb.map((c) => Math.round(c * 255)).join(t.sep);
-    if (t.fn === 'hsl') { const [h, s, l] = rgbToHsl(r.rgb); return [f(h), f(s * 100) + '%', f(l * 100) + '%'].join(t.sep); }
+    if (t.fn === 'rgb') return r.rgb.map((c) => Math.round(c * 255)).join(t.sep) + t.tail;
+    if (t.fn === 'hsl') { const [h, s, l] = rgbToHsl(r.rgb); return [f(h), f(s * 100) + '%', f(l * 100) + '%'].join(t.sep) + t.tail; }
     const [L, C, h] = rgbToLch(r.rgb);
-    return [f(L, 4), f(C, 4), f((h * 180) / Math.PI)].join(t.sep);
+    return [f(L, 4), f(C, 4), f((h * 180) / Math.PI)].join(t.sep) + t.tail;
   }
 
   /**
@@ -269,12 +298,15 @@
       if (fn === 'var') {
         const parts = splitTop(inner, ','), name = parts.shift().trim();
         info.vars.push(name);
-        const raw = parts.join(','), tri = parts.length && parseTriple(raw);
-        const fb = !parts.length ? '' : ',' + (tri ? mapTriple(tri, role) ?? raw : mapValue(raw, role, {}, base));
+        const raw = parts.join(','), tri = parts.length && parseTriple(raw), sub = {};
+        const fb = !parts.length ? '' : ',' + (tri ? mapTriple(tri, role) ?? raw : mapValue(raw, role, sub, base));
+        // Зона запасного значения: переменная может быть вообще не объявлена.
+        (info.spare ||= {})[name] = tri ? { zones: [shift({ rgb: tri.rgb, a: 1 }, 'b').zone], vars: [] } : sub;
         out += name.startsWith(PREFIX) ? whole : `var(${PREFIX}${role}${name}, var(${name}${fb}))`;
         continue;
       }
-      const col = parseFn(fn, inner);
+      let col = parseFn(fn, inner);
+      if (!col && inner.includes('var(') && /^(rgb|hsl|hwb|oklch|oklab)/.test(fn) && splitTop(inner, inner.includes(',') ? ',' : ' ').length >= 3) col = parseFn(fn, resolved(inner));
       if (col) { out += emit(whole, col); continue; }
       // Полупрозрачная заливка зону не меняет: под ней виден родительский фон.
       const faint = /^(rgb|hsl|hwb|ok|lab|lch)/.test(fn) ? parseFloat((/[,/]\s*([\d.]+%?)\s*$/.exec(inner)?.[1] || '1').replace(/^([\d.]+)%$/, (_, n) => n / 100)) < 0.35
@@ -314,9 +346,9 @@
   }
 
   const api = {
-    PREFIX, opts, parseColor, parseTriple, mapColor, mapTriple, mapValue, splitTop, shift, rgbToLch,
+    PREFIX, isVivid, parseColor, parseTriple, mapColor, dim, mapTriple, mapValue, splitTop, shift, rgbToLch,
+    resolved, setLookup(f) { lookup = f; },
     setNameResolver(f) { resolveName = f; nameCache.clear(); },
-    setExact(exact) { opts.keepChroma = exact ? 0.02 : 0.08; cache.clear(); },
   };
   globalThis.__tds = api;
   if (typeof module !== 'undefined') module.exports = api;
